@@ -2478,6 +2478,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       return this._runtime!.createCompletion(prompt, options);
     }
 
+    let sawWorkerTokenEvent = false;
     try {
       await this._restoreWorkerModelIfMissing();
       const workerOptions = { ...options };
@@ -2534,8 +2535,6 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       });
 
       armStallTimer();
-
-      let sawWorkerTokenEvent = false;
 
       try {
         const workerResult = await Promise.race([
@@ -2664,6 +2663,19 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
       this._disableWorkerFallback(error);
       await this._waitForWorkerDisposal();
+      if (sawWorkerTokenEvent) {
+        // Output already reached the caller, so a replay would duplicate it.
+        // Rebuild the main-thread runtime so later calls still work, then
+        // surface the original error for this one.
+        try {
+          await this._ensureRuntimeReadyAfterWorkerFallback(options, error);
+        } catch (setupError) {
+          this._emitBridgeWarn(
+            `llamadart: main-thread runtime rebuild after worker crash failed (${serializeWorkerError(setupError)}).`,
+          );
+        }
+        throw error;
+      }
       await this._ensureRuntimeReadyAfterWorkerFallback(options, error);
       return this._runtime!.createCompletion(prompt, options);
     }
